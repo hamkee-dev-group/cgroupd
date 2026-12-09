@@ -1312,7 +1312,8 @@ static int handle_client(struct daemon *d, int cli_fd, const char *buf) {
 
  
 
-static void reap_children(struct daemon *d) {
+/* Return true when there are no children left to wait for. */
+static bool reap_children(struct daemon *d) {
     int status;
     pid_t pid;
     while ((pid = waitpid(-1, &status, WNOHANG)) > 0) {
@@ -1378,6 +1379,7 @@ static void reap_children(struct daemon *d) {
         
 
     }
+    return pid < 0 && errno == ECHILD;
 }
 
  
@@ -1446,11 +1448,13 @@ static void backpressure_react(struct daemon *d, const char *resource) {
                 event_logf("type=pressure resource=memory some_avg10=%.2f "
                            "full_avg10=%.2f action=kill target=%s",
                            p.some.avg10, p.full.avg10, v->id);
-                cg_kill_all(v->cgroup_path);
-                v->state = JOB_KILLED;
-                event_logf("type=job.kill id=%s signal=%d reason=pressure_memory "
-                           "cgroup=%s",
-                           v->id, SIGKILL, v->cgroup_path);
+                if (cg_kill_all(v->cgroup_path) < 0) {
+                    LOGW("[%s] pressure kill failed: %s", v->id, strerror(errno));
+                } else {
+                    event_logf("type=job.kill id=%s signal=%d reason=pressure_memory "
+                               "cgroup=%s",
+                               v->id, SIGKILL, v->cgroup_path);
+                }
                 d->last_action_ms = now;
                 return;
             }
@@ -1885,12 +1889,9 @@ int main(int argc, char **argv) {
         }
     }
      
-    for (int i = 0; i < 50; i++) {
-        int status;
-        if (waitpid(-1, &status, WNOHANG) <= 0) {
-            struct timespec ts = {0, 50 * 1000 * 1000};
-            nanosleep(&ts, NULL);
-        }
+    for (int i = 0; !reap_children(&d) && i < 50; i++) {
+        struct timespec ts = {0, 50 * 1000 * 1000};
+        nanosleep(&ts, NULL);
     }
     for (int i = 0; i < MAX_JOBS; i++) {
         if (d.jobs[i].used) job_release(&d, &d.jobs[i]);

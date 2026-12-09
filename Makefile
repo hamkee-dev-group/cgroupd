@@ -53,9 +53,13 @@ install: all
 	install -m 0755 $(BUILD)/cgroupd $(DESTDIR)$(BINDIR)/cgroupd
 	install -m 0755 $(BUILD)/cgroupctl $(DESTDIR)$(BINDIR)/cgroupctl
 
-test: all
+$(BUILD)/cgroupd-partial-kill: tests/partial_kill.c $(CGROUPD_OBJS) | $(BUILD)
+	$(CC) $(CFLAGS) -o $@ $^ -Wl,--wrap=cg_kill_all $(LDFLAGS)
+
+test: all $(BUILD)/cgroupd-partial-kill
 	tests/protocol_injection.sh
 	tests/event_loop_liveness.sh
+	python3 tests/pressure_wait.py $(BUILD)/cgroupd-partial-kill $(BUILD)/cgroupctl
 	$(TEST_RUNNER) tests/smoke.sh
 	$(TEST_RUNNER) tests/wait.sh
 	$(TEST_RUNNER) tests/admission.sh
